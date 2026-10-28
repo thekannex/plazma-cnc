@@ -143,6 +143,7 @@
     }
     save();
     if (k === 'order') drawView();
+    if (k === 'opts.mode') renderLeft();
   }
 
   function thumb(rings, w, h) {
@@ -185,6 +186,10 @@
       '<button class="pn-btn" data-a="addRemRect">+ Dikdörtgen</button><button class="pn-btn" data-a="addRemSel" title="CAM\'de çizdiğiniz kapalı konturu artık sac yapar (L şekli vb.)">+ Seçili kontur</button></div>';
 
     h += '<h4>3. Ayarlar</h4>' +
+      '<div><label>Yöntem <select data-k="opts.mode" title="Dizi: aynı parçadan çok sayıda kesilecekse parçaları birbirine geçen düzenli satırlarla dizer (çoğu zaman daha fazla parça sığar)">' +
+      [['free', 'Serbest (karışık parçalar)'], ['array', 'Dizi (tek tip parça, birbirine geçen satırlar)']].map(function(x) { return '<option value="' + x[0] + '"' + ((o.mode || 'free') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') +
+      '</select></label></div>' +
+      ((o.mode === 'array') ? '<div class="pn-hint">Dizi: tek parça tipi, standart sac. Satırlar sacın iki yönünde, aynı yönde ya da 180° dönüşümlü denenir; kalan boşluk serbest yerleşimle doldurulur. Döndürme "yok" ise sadece 0°. Artık saclar kullanılmaz.</div>' : '') +
       '<div><label>Parça arası boşluk <input type="number" step="0.5" data-k="opts.gap" value="' + o.gap + '" style="width:50px"> mm</label>' +
       '<label>Sac kenar payı <input type="number" step="0.5" data-k="opts.margin" value="' + o.margin + '" style="width:50px"> mm</label></div>' +
       '<div><label>Döndürme <select data-k="opts.rot">' +
@@ -428,6 +433,7 @@
     if (st.std.use) sheets.push({ id: 'std', name: fmt(st.std.w) + '×' + fmt(st.std.h), rings: [[[0, 0], [st.std.w, 0], [st.std.w, st.std.h], [0, st.std.h]]], qty: 0 });
     if (!sheets.length) { toast('En az bir sac seçin', 'bg-red fg-white'); return; }
     var o = st.opts;
+    if (o.mode === 'array') { runArray(parts); return; }
     var input = { parts: parts, sheets: sheets, opts: { gap: +o.gap || 0, margin: +o.margin || 0, cell: QUALITY[o.quality] || 2.5, rotStep: parseFloat(o.rot) || 0, fillHoles: !!o.fillHoles, timeLimit: (+o.time || 0) * 1000, seed: Date.now() & 0xffff } };
     if (worker) worker.terminate();
     lastBest = null;
@@ -442,6 +448,33 @@
     };
     worker.onerror = function(err) { $('#pnProg').text('Hata: ' + err.message); };
     worker.postMessage({ cmd: 'nest', input: input });
+  }
+
+  // Dizi yerleşimi: tek parça tipi, standart sac
+  function runArray(parts) {
+    if (parts.length !== 1) { toast('Dizi yöntemi tek parça tipiyle çalışır (şu an ' + parts.length + ' tip var). Serbest yöntemi kullanın ya da tek parça bırakın.', 'bg-red fg-white'); return; }
+    if (!st.std.use) { toast('Dizi yöntemi standart sacla çalışır: Standart sac kutusunu işaretleyin', 'bg-red fg-white'); return; }
+    var o = st.opts, p = parts[0];
+    var sheets = [{ id: 'std', name: fmt(st.std.w) + '×' + fmt(st.std.h), rings: [[[0, 0], [st.std.w, 0], [st.std.w, st.std.h], [0, st.std.h]]], qty: 0 }];
+    var input = { part: { id: p.id, rings: p.rings }, qty: p.qty, sheet: { w: +st.std.w, h: +st.std.h, name: sheets[0].name },
+      opts: { gap: +o.gap || 0, margin: +o.margin || 0, rotStep: parseFloat(o.rot) || 0, fillRest: true, cell: QUALITY[o.quality] || 2.5, timeLimit: (+o.time || 0) * 1000, seed: Date.now() & 0xffff } };
+    if (worker) worker.terminate();
+    lastBest = null;
+    worker = new Worker('workers/plazma-nest/nest-engine.js');
+    $('#pnProg').html('<i class="fas fa-spinner fa-spin"></i> Dizi deseni aranıyor…');
+    worker.onmessage = function(e) {
+      var m = e.data;
+      if (m.type === 'progress') $('#pnProg').html('<i class="fas fa-spinner fa-spin"></i> Desen ' + m.p.iter + ' / 12 · en iyi ' + m.p.lastLen + ' parça/sac · ' + fmt(m.p.elapsed / 1000, 1) + ' sn');
+      if (m.type === 'done') {
+        worker.terminate(); worker = null;
+        finish(m.result, false, sheets);
+        var a = m.result.array;
+        if (a) $('#pnProg').append(' · desen ' + a.pattern + (a.extra ? ' + ' + a.extra + ' boşluğa' : '') + ' parça/sac (' + (a.transposed ? 'satırlar Y boyunca' : 'satırlar X boyunca') + (a.flip ? ', 180° dönüşümlü' : '') + ')');
+      }
+      if (m.type === 'error') { worker.terminate(); worker = null; $('#pnProg').text('Hata: ' + m.message.split('\n')[0]); console.error(m.message); }
+    };
+    worker.onerror = function(err) { $('#pnProg').text('Hata: ' + err.message); };
+    worker.postMessage({ cmd: 'array', input: input });
   }
 
   function showResult(res, sheets, partial) {

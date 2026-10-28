@@ -29,6 +29,7 @@ Windows (64 bit): **[Releases](../../releases)** sayfasından `PlasmaKontrol-win
 
 **Nesting (sac yerleşimi)**
 - Gerçek şekil yerleşimi, serbest döndürme, delik içine parça
+- **Dizi yerleşimi** (tek tip parça): birbirine geçen satırlarla daha fazla parça (örnek: 78 → 89)
 - Standart sac + artık saclar, gerektiğinde 2., 3. sac
 - Sac sekmeleri (Kesilecek / Kesildi / Hariç), parça dışlama
 - Kesim sırası: parça parça (önce delikler) veya elle; delik içindeki parça her zaman önce kesilir

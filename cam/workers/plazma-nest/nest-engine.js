@@ -403,7 +403,223 @@
   }
   function mulberry(a) { return function() { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
-  var api = { nest: nest, offsetRings: offsetRings, netArea: netArea, pointIn: pointIn, rotRings: rotRings, bbox: bbox, minRectAngle: minRectAngle };
+  // ---------- dizi yerleşimi (tek tip parça) ----------
+  // Aynı parçadan çok sayıda kesilecekse: parçalar düzenli satırlar halinde dizilir, her satır bir öncekine
+  // en alçak noktada "geçecek" şekilde (bacak boşluğa girer vb.) yerleştirilir. Çakışma testi kesindir:
+  // iki parçanın birbirine değmeden durabileceği konumlar Minkowski farkıyla (NFP) hesaplanır.
+  // Satırlar aynı yönde ya da sırayla 180° çevrilmiş olabilir; 0° ve 90° taban açıları, satırlar sacın
+  // uzun ve kısa kenarı boyunca, ışın araması ile denenir. Kalan boşluk serbest yerleşimle doldurulur.
+  var ARC_TOL = 0.05, CLEAN_TOL = 0.01; // sadeleştirme payı: ayak izi bu kadar fazla genişletilir (boşluk asla azalmaz)
+  function dilatePath(ring, d) {
+    var co = new CL.ClipperOffset(2, ARC_TOL * S);
+    co.AddPath(toPath(ring), CL.JoinType.jtRound, CL.EndType.etClosedPolygon);
+    var out = new CL.Paths();
+    co.Execute(out, (d + ARC_TOL + CLEAN_TOL) * S);
+    var best = null, ba = 0;
+    out.forEach(function(p) { var a = Math.abs(CL.Clipper.Area(p)); if (a > ba) { ba = a; best = p; } });
+    return best ? CL.Clipper.CleanPolygon(best, CLEAN_TOL * S) : null;
+  }
+  // NFP(X sabit, Y hareketli): Y, t kadar kaydırılınca X'e girerse t bu bölgenin içindedir (X ⊖ Y)
+  function unionPaths(paths) {
+    var c = new CL.Clipper(), o = new CL.Paths();
+    c.AddPaths(paths, CL.PolyType.ptSubject, true);
+    c.Execute(CL.ClipType.ctUnion, o, CL.PolyFillType.pftNonZero, CL.PolyFillType.pftNonZero);
+    return o;
+  }
+  // X ⊖ Y = {x - y}: Y'nin her kenarı boyunca X'in kenarlarının taradığı dörtgenler. Clipper'ın kendi
+  // Minkowski'si hepsini tek seferde birleştirir (çok yavaş); burada önce kenar başına bant, sonra ikili
+  // kademeli birleştirme (~40 kat hızlı). Birleştirmenin bıraktığı çok küçük sahte delikler atılır.
+  function minkDiff(X, Y) {
+    var n = X.length, m = Y.length, lvl = [];
+    for (var i = 0; i < m; i++) {
+      var a = Y[i], b = Y[(i + 1) % m], quads = [];
+      for (var j = 0; j < n; j++) {
+        var p = X[j], q = X[(j + 1) % n];
+        var quad = [{ X: p.X - a.X, Y: p.Y - a.Y }, { X: p.X - b.X, Y: p.Y - b.Y }, { X: q.X - b.X, Y: q.Y - b.Y }, { X: q.X - a.X, Y: q.Y - a.Y }];
+        if (!CL.Clipper.Orientation(quad)) quad.reverse();
+        quads.push(quad);
+      }
+      lvl.push(unionPaths(quads));
+    }
+    while (lvl.length > 1) {
+      var nx = [];
+      for (var k = 0; k < lvl.length; k += 2) nx.push(k + 1 < lvl.length ? unionPaths(lvl[k].concat(lvl[k + 1])) : lvl[k]);
+      lvl = nx;
+    }
+    return (lvl[0] || []).filter(function(p) { return CL.Clipper.Orientation(p) || Math.abs(CL.Clipper.Area(p)) > 0.5 * S * S; });
+  }
+  function nfpOf(X, Y) {
+    var paths = minkDiff(X, Y), edges = [];
+    paths.forEach(function(p) {
+      for (var i = 0; i < p.length; i++) {
+        var a = p[i], b = p[(i + 1) % p.length];
+        if (a.Y !== b.Y) edges.push([a.X / S, a.Y / S, b.X / S, b.Y / S]);
+      }
+    });
+    return nfpFromEdges(edges);
+  }
+  function nfpFromEdges(edges) {
+    var y0 = Infinity, y1 = -Infinity;
+    edges.forEach(function(e) { y0 = Math.min(y0, e[1], e[3]); y1 = Math.max(y1, e[1], e[3]); });
+    return { edges: edges, y0: y0, y1: y1 };
+  }
+  function nfpNeg(N) { return nfpFromEdges(N.edges.map(function(e) { return [-e[0], -e[1], -e[2], -e[3]]; })); } // B⊖A = -(A⊖B)
+  // y yüksekliğindeki yatay çizginin NFP içinde kalan x aralıkları (çift-tek)
+  function crossAt(N, y) {
+    var xs = [];
+    for (var i = 0; i < N.edges.length; i++) {
+      var e = N.edges[i];
+      if ((e[1] > y) !== (e[3] > y)) xs.push(e[0] + (y - e[1]) * (e[2] - e[0]) / (e[3] - e[1]));
+    }
+    xs.sort(function(a, b) { return a - b; });
+    var iv = [];
+    for (var k = 0; k + 1 < xs.length; k += 2) iv.push([xs[k], xs[k + 1]]);
+    return iv;
+  }
+
+  function arrayNest(input, progress) {
+    var t0 = Date.now(), o = input.opts, part = input.part, qty = Math.max(1, input.qty | 0);
+    var W = input.sheet.w, H = input.sheet.h, m = o.margin, gap = o.gap, EPS = 0.02;
+    var outer0 = outerOf(part.rings), tried = 0;
+
+    function orient(deg) {
+      var r = rotRings([outer0], deg)[0];
+      return { deg: deg, fp: dilatePath(r, gap / 2), bb: bbox(rotRings(part.rings, deg)) };
+    }
+    // Taban açısı başına: A (taban), B (180° çevrilmiş) ve aralarındaki NFP'ler. A⊖A = B⊖B (merkez simetrik)
+    var bases = (o.rotStep === 0 ? [0] : [0, 90]).map(function(b) {
+      var A = orient(b), B = orient(b + 180);
+      if (!A.fp || !B.fp) return null;
+      var AA = nfpOf(A.fp, A.fp), AB = nfpOf(A.fp, B.fp);
+      return { O: [A, B], N: [[AA, AB], [nfpNeg(AB), AA]] };
+    }).filter(Boolean);
+
+    // Bir satırın sacta kaç parça aldığı ve ilk parçanın konumu (sac Wx × Hy)
+    function rowFit(Or, x, y, px, Wx, Hy) {
+      if (y + Or.bb[1] < m - 1e-6 || y + Or.bb[3] > Hy - m + 1e-6) return null;
+      var s = x + px * Math.ceil((m - Or.bb[0] - x) / px - 1e-9);
+      var n = Math.floor((Wx - m - Or.bb[2] - s) / px + 1e-9) + 1;
+      return n > 0 ? { s: s, n: n } : null;
+    }
+    // Yeni satır için x serbest kümesi [0, px) içinde
+    function freeSet(rows, oj, y, N, px) {
+      var forb = [];
+      for (var i = rows.length - 1; i >= 0; i--) {
+        var r = rows[i], Nn = N[r.o][oj], dy = y - r.y;
+        if (dy >= Nn.y1) { if (dy > 2 * Nn.y1) break; continue; }
+        if (dy <= Nn.y0) continue;
+        var iv = crossAt(Nn, dy);
+        for (var q = 0; q < iv.length; q++) {
+          var lo = iv[q][0] + r.x, hi = iv[q][1] + r.x;
+          if (hi - lo >= px) return [];
+          var k = Math.floor(lo / px); lo -= k * px; hi -= k * px;
+          forb.push([lo, Math.min(hi, px)]);
+          if (hi > px) forb.push([0, hi - px]);
+        }
+      }
+      forb.sort(function(a, b) { return a[0] - b[0]; });
+      var free = [], cur = 0;
+      forb.forEach(function(f) { if (f[0] > cur + EPS * 2) free.push([cur, f[0]]); cur = Math.max(cur, f[1]); });
+      if (px > cur + EPS * 2) free.push([cur, px]);
+      return free;
+    }
+    // Yeni satırın gövdesi önceki satırın gövdesinin altına inmez (ters çevrilmiş parçanın referansı üstte kalır)
+    function nextRow(rows, oj, N, px, O) {
+      var last = rows[rows.length - 1], y = last.y + O[last.o].bb[1] - O[oj].bb[1] + 1, yEnd = last.y + O[last.o].bb[3] - O[oj].bb[1] + gap + 2, free = [];
+      for (; y <= yEnd; y += 1) { free = freeSet(rows, oj, y, N, px); if (free.length) break; }
+      if (!free.length) { y = yEnd; free = [[0, px]]; }
+      else for (var yy = y - 0.9; yy < y - 1e-9; yy += 0.1) { var f2 = freeSet(rows, oj, yy, N, px); if (f2.length) { y = yy; free = f2; break; } }
+      var xs = [];
+      free.slice().sort(function(a, b) { return (b[1] - b[0]) - (a[1] - a[0]); }).slice(0, 3).forEach(function(f) {
+        xs.push(f[0] + EPS, f[1] - EPS, (f[0] + f[1]) / 2);
+      });
+      return { y: y, xs: xs };
+    }
+    function beamRows(O, N, px, pattern, Wx, Hy) {
+      var o0 = pattern[0], y0 = m - O[o0].bb[1], f0 = rowFit(O[o0], 0, y0, px, Wx, Hy);
+      if (!f0) return null;
+      var beam = [{ rows: [{ o: o0, x: 0, y: y0, fit: f0 }], count: f0.n }], done = [], K = 8;
+      while (beam.length) {
+        var next = [];
+        beam.forEach(function(st) {
+          var oj = pattern[st.rows.length % pattern.length], nr = nextRow(st.rows, oj, N, px, O), grew = false;
+          nr.xs.forEach(function(x) {
+            var fit = rowFit(O[oj], x, nr.y, px, Wx, Hy);
+            if (!fit) return;
+            grew = true;
+            next.push({ rows: st.rows.concat([{ o: oj, x: x, y: nr.y, fit: fit }]), count: st.count + fit.n });
+          });
+          if (!grew) done.push(st);
+        });
+        next.sort(function(a, b) { return b.count - a.count || a.rows[a.rows.length - 1].y - b.rows[b.rows.length - 1].y; });
+        beam = next.slice(0, K);
+      }
+      done.sort(function(a, b) { return b.count - a.count; });
+      var st = done[0];
+      if (!st) return null;
+      var pl = [];
+      st.rows.forEach(function(r) { for (var k = 0; k < r.fit.n; k++) pl.push({ deg: O[r.o].deg, dx: r.fit.s + k * px, dy: r.y }); });
+      return { count: pl.length, placements: pl, px: px, flip: pattern.length > 1, base: O[pattern[0]].deg };
+    }
+
+    // Satırlar X boyunca (normal) veya Y boyunca (sac 90° çevrilmiş gibi çözülür, sonra geri döndürülür)
+    var best = null;
+    [false, true].forEach(function(transposed) {
+      var Wx = transposed ? H : W, Hy = transposed ? W : H;
+      bases.forEach(function(bs) {
+        var px = 0;
+        [0, 1].forEach(function(oi) {
+          [-1e-4, 1e-4].forEach(function(y) { crossAt(bs.N[oi][oi], y).forEach(function(iv) { if (iv[0] < 0 && iv[1] > 0) px = Math.max(px, iv[1]); }); });
+        });
+        px += EPS;
+        [[0], [1], [0, 1]].forEach(function(pattern) {
+          tried++;
+          var res = beamRows(bs.O, bs.N, px, pattern, Wx, Hy);
+          if (res) {
+            if (transposed) res.placements = res.placements.map(function(p) { // (u,v) -> (W - v, u), açı +90
+              return { deg: (p.deg + 90) % 360, dx: W - p.dy, dy: p.dx };
+            });
+            res.transposed = transposed;
+            if (!best || res.count > best.count) best = res;
+          }
+          if (progress) progress({ iter: tried, sheets: 1, unplaced: 0, lastLen: best ? best.count : 0, elapsed: Date.now() - t0 });
+        });
+      });
+    });
+
+    if (!best) return { sheets: [], unplaced: [{ partId: part.id, inst: 0 }], iterations: tried, elapsed: Date.now() - t0 };
+
+    // Kalan boşluğu serbest yerleşimle doldur (dizi parçaları engel olarak verilir)
+    var extra = [];
+    if (o.fillRest !== false && qty > best.count) {
+      var holes = best.placements.map(function(p) {
+        var r = rotRings([outer0], p.deg)[0].map(function(q) { return [q[0] + p.dx, q[1] + p.dy]; });
+        return offsetRings([r], gap - m)[0];
+      }).filter(Boolean);
+      var sheetDef = { id: 'std', name: input.sheet.name, rings: [[[0, 0], [W, 0], [W, H], [0, H]]].concat(holes), qty: 1 };
+      var fill = nest({ parts: [{ id: part.id, rings: part.rings, qty: qty - best.count }], sheets: [sheetDef],
+        opts: { gap: gap, margin: m, cell: o.cell || 2, rotStep: o.rotStep === 0 ? 0 : 90, fillHoles: false, timeLimit: Math.min(o.timeLimit || 0, 4000), seed: o.seed } });
+      if (fill.sheets[0]) extra = fill.sheets[0].placements.map(function(p) { return { deg: p.deg, dx: p.dx, dy: p.dy }; });
+    }
+
+    var perSheet = best.placements.concat(extra), area = Math.abs(netArea(part.rings)), sheets = [], inst = 0, left = qty;
+    while (left > 0 && perSheet.length) {
+      var take = perSheet.slice(0, Math.min(left, perSheet.length)), used = 0;
+      var pls = take.map(function(p) {
+        used = Math.max(used, bbox(rotRings(part.rings, p.deg))[2] + p.dx);
+        return { partId: part.id, inst: inst++, deg: p.deg, dx: p.dx, dy: p.dy };
+      });
+      sheets.push({ sheetId: 'std', name: input.sheet.name, remnant: false, placements: pls, util: area * pls.length / (W * H), usedLength: used });
+      left -= take.length;
+      if (input.maxSheets && sheets.length >= input.maxSheets) break;
+    }
+    var unplaced = [];
+    for (; left > 0; left--) unplaced.push({ partId: part.id, inst: inst++ });
+    return { sheets: sheets, unplaced: unplaced, iterations: tried, elapsed: Date.now() - t0,
+      array: { pattern: best.count, extra: extra.length, base: best.base, flip: best.flip, transposed: best.transposed, px: best.px } };
+  }
+
+  var api = { nest: nest, arrayNest: arrayNest, offsetRings: offsetRings, netArea: netArea, pointIn: pointIn, rotRings: rotRings, bbox: bbox, minRectAngle: minRectAngle };
 
   if (typeof module !== 'undefined' && module.exports) {
     CL = require('../../lib/clipperjs/clipper_unminified.js');
@@ -422,6 +638,14 @@
         try {
           var out = nest(input, function(p) { self.postMessage({ type: 'progress', p: p }); });
           self.postMessage({ type: 'done', result: out });
+        } catch (err) {
+          self.postMessage({ type: 'error', message: err.message + '\n' + err.stack });
+        }
+      }
+      if (e.data.cmd === 'array') {
+        try {
+          var out2 = arrayNest(e.data.input, function(p) { self.postMessage({ type: 'progress', p: p }); });
+          self.postMessage({ type: 'done', result: out2 });
         } catch (err) {
           self.postMessage({ type: 'error', message: err.message + '\n' + err.stack });
         }
