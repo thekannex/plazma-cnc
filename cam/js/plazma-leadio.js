@@ -81,6 +81,18 @@
     };
   };
 
+  // İş alanı sınırı: sıfır köşesine göre sacın bulunduğu çeyrek (sol ön: X ≥ 0, Y ≥ 0; sağ ön: X ≤ 0, Y ≥ 0 ...).
+  // Nesting G-code'u sac koordinatında (sol alt 0,0) üretilip sonra köşeye kaydırılır: orada hep X ≥ 0, Y ≥ 0.
+  // Lead-in / lead-out bu sınırın dışına çıkmaz: dışarıda delme sacın dışında (havada) olur ve iş sıfırı makine
+  // sınırına yakınsa FluidNC yayı reddeder (error 33: Motion command target is invalid).
+  window.plazmaWorkBounds = function(ud) {
+    var c = (ud && ud.plazmaNest) ? 'fl' : ($('#plazmaZeroCorner').val() || localStorage.getItem('plazmaZeroCorner') || 'fl');
+    var I = Infinity, right = c.charAt(1) === 'r', back = c.charAt(0) === 'b';
+    return { x0: right ? -I : 0, x1: right ? 0 : I, y0: back ? -I : 0, y1: back ? 0 : I };
+  };
+  var BOUNDS = null; // o an işlenen kontur için geçerli sınır (kontur sınırın içindeyse)
+  function inB(p) { return !BOUNDS || (p.x >= BOUNDS.x0 - 1e-6 && p.x <= BOUNDS.x1 + 1e-6 && p.y >= BOUNDS.y0 - 1e-6 && p.y <= BOUNDS.y1 + 1e-6); }
+
   // P0'da kontura teğet (P0→P1 yönünde) biten çeyrek daire yayı arar.
   // left: yay merkezi yönün solunda mı. wantInside: delme noktası konturun içinde mi olmalı.
   // Dar yerlerde yarıçapı küçülterek dener. Bulamazsa null.
@@ -97,10 +109,13 @@
       var sweep = a1 - a0;
       if (left && sweep < 0) sweep += 2 * Math.PI;
       if (!left && sweep > 0) sweep -= 2 * Math.PI;
-      var ok = true;
-      for (var t = 0; t <= 0.8 && ok; t += 0.1) {
+      // delme noktası sac kenarına en az 1 mm uzak, yay iş alanı içinde
+      var ok = inB({ x: S.x - 1, y: S.y - 1 }) && inB({ x: S.x + 1, y: S.y + 1 });
+      for (var t = 0; t <= 1.0001 && ok; t += 0.1) {
         var a = a0 + sweep * t;
         var q = { x: C.x + r * Math.cos(a), y: C.y + r * Math.sin(a) };
+        if (!inB(q)) { ok = false; break; }
+        if (t > 0.85) continue;
         if (insidePoly(q, contour) !== wantInside) ok = false; // hurda tarafında kal
         if (t === 0 && distToPoly(q, contour) < r * 0.4) ok = false; // delme noktası kontura çok yakın olmasın
       }
@@ -124,6 +139,9 @@
     var hasLead = dist(pts[0], pts[n - 1]) < EPS && dist(L, pts[0]) > EPS;
     var contour = hasLead ? pts : (dist(L, pts[n - 1]) < EPS ? [L].concat(pts) : null);
     if (!contour) return; // açık kontur: dokunma
+    // Kontur iş alanının içindeyse giriş / çıkış da içinde kalmalı (kontur zaten dışındaysa sınır uygulanmaz)
+    BOUNDS = ctx.bounds || null;
+    if (BOUNDS && !contour.every(inB)) BOUNDS = null;
 
     var lineOut = {};
     cuts.forEach(function(c) { lineOut[c.idx] = lines[c.idx]; });
@@ -188,7 +206,7 @@
                 if (rr < 1) break;
                 var Q = { x: P0.x + nv.x * rr, y: P0.y + nv.y * rr };
                 var mid = { x: P0.x + nv.x * rr * 0.5, y: P0.y + nv.y * rr * 0.5 };
-                if (insidePoly(Q, contour) === want && insidePoly(mid, contour) === want && distToPoly(Q, contour) > rr * 0.6) {
+                if (inB(Q) && insidePoly(Q, contour) === want && insidePoly(mid, contour) === want && distToPoly(Q, contour) > rr * 0.6) {
                   arc = { S: Q };
                   prefix.push(setXY(lineOut[cuts[0].idx], P0.x, P0.y).replace(/\s*;.*$/, '') + ' ; Plazma düz lead-in');
                   return true;
@@ -296,8 +314,9 @@
         rings.forEach(function(r, ri) { if (r && ri !== bi && insidePoly(p, r)) depth++; });
         scrap = depth % 2 ? 'inside' : 'outside';
       }
-      processBlock(lines, b.rapidIdx, b.cuts, cfg, edits, { scrap: scrap, leadin: ctx.leadin, offLine: b.off });
+      processBlock(lines, b.rapidIdx, b.cuts, cfg, edits, { scrap: scrap, leadin: ctx.leadin, offLine: b.off, bounds: ctx.bounds });
     });
+    BOUNDS = null;
     var out = [];
     for (var m = 0; m < lines.length; m++) {
       if (edits[m]) out.push.apply(out, edits[m]); else out.push(lines[m]);
@@ -319,7 +338,7 @@
           // Küçük delik sınırı girilmemişse malzemenin kalınlığından: çap < 2,5 × kalınlık
           var mat = window.PlazmaMaterial && PlazmaMaterial.get(ud.plazmaMaterial);
           if (!cfg.holeDia && mat && parseFloat(mat.thick) > 0) cfg.holeDia = Math.max(6, 2.5 * parseFloat(mat.thick));
-          g = plazmaPostProcess(g, cfg, { scrap: scrap, leadin: leadin });
+          g = plazmaPostProcess(g, cfg, { scrap: scrap, leadin: leadin, bounds: plazmaWorkBounds(ud) });
           // G0'daki F (CAM'in sabit 1000'i) anlamsız: FluidNC/Grbl G0'ı her zaman azami hızla ($110) yapar.
           // Kaldırılır ki G-code ve simülasyon yanıltmasın (kesim satırlarının kendi F değeri var).
           g = g.replace(/^(\s*G0*0)(?![\d.])\s*F\s*[\d.]+/gim, '$1');

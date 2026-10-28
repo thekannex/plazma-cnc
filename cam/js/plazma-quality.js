@@ -40,8 +40,16 @@
   // Parçanın dış (dışbükey) köşesi; yoksa en uzun düz kenarın ortası. Dönüş: yeni halka.
   // Kerf ofseti köşeleri küçük yaylara çevirdiği için köşe, iki düz kenar arasındaki toplam dönüşle bulunur;
   // başlangıç, köşeden sonraki düz kenarın başıdır (yay lead-in bu kenara teğet girer).
-  function bestStart(ring, isHole, leadin) {
+  // Köşenin iş alanı sınırına (sıfır köşesinin kenarları) uzaklığı: dış konturda lead-in dışarıda olduğundan
+  // sac kenarına çok yakın köşeden girilmez (delme havada kalır, FluidNC yayı reddedebilir).
+  function clearance(p, b) {
+    if (!b) return Infinity;
+    return Math.min(p.x - b.x0, b.x1 - p.x, p.y - b.y0, b.y1 - p.y);
+  }
+  function bestStart(ring, isHole, leadin, bounds) {
     var n = ring.length, ori = area(ring) > 0 ? 1 : -1, best = -1, bestTurn = 0, i;
+    if (bounds && (isHole || !ring.every(function(p) { return clearance(p, bounds) >= -1e-6; }))) bounds = null;
+    var need = 2 * leadin + 1;
     var want = isHole ? -ori : ori; // malzemenin dışbükey köşesi: dış konturda halka yönünde, delikte ters dönüş
     var longMin = Math.max(2 * leadin, 3), edgeMin = 1.5, roundMax = 6;
     for (i = 0; i < n; i++) {
@@ -59,12 +67,17 @@
       var nx = (q.x - c.x) / l2, ny = (q.y - c.y) / l2;
       var cr = prev.x * ny - prev.y * nx, dot = prev.x * nx + prev.y * ny;
       var turn = Math.atan2(Math.abs(cr), dot); // 0 = düz, PI/2 = dik köşe
+      if (clearance(c, bounds) < need) continue; // sac kenarına çok yakın köşe
       if (cr * want > 0 && turn > Math.PI / 6 && turn > bestTurn + 1e-6) { best = i; bestTurn = turn; }
     }
     if (best >= 0) return best === 0 ? ring : ring.slice(best).concat(ring.slice(0, best));
     // en uzun kenarın ortası (kenar yeterince uzunsa)
     var li = -1, ll = 0;
-    for (i = 0; i < n; i++) { var L = d2(ring[i], ring[(i + 1) % n]); if (L > ll) { ll = L; li = i; } }
+    for (i = 0; i < n; i++) {
+      var L = d2(ring[i], ring[(i + 1) % n]);
+      var mid = { x: (ring[i].x + ring[(i + 1) % n].x) / 2, y: (ring[i].y + ring[(i + 1) % n].y) / 2 };
+      if (L > ll && clearance(mid, bounds) >= need) { ll = L; li = i; }
+    }
     if (li < 0 || ll < Math.max(4 * leadin, 10)) return ring; // daire gibi: olduğu gibi
     var a = ring[li], b = ring[(li + 1) % n];
     var m = a.clone(); m.x = (a.x + b.x) / 2; m.y = (a.y + b.y) / 2;
@@ -76,8 +89,8 @@
     var op = String(ud.camOperation || '');
     var tp = plazmaTpOpts(ud), dir = tp.cutDir, arc = tp.arc;
     var start = opt('plazmaStartOpt', 'on') === 'on', first = opt('plazmaHolesFirst', 'on') === 'on';
-    var isIn = op.indexOf('inside') > -1, isOut = op.indexOf('outside') > -1, offsetOp = isIn || isOut;
-    if (dir === 'off' && !first && !(start && arc && offsetOp)) return grp;
+    var isIn = op.indexOf('inside') > -1, isOut = op.indexOf('outside') > -1;
+    if (dir === 'off' && !first && !(start && arc)) return grp;
     var lines = [];
     grp.traverse(function(c) { if (c.type === 'Line') lines.push(c); });
     if (!lines.length || lines.some(function(c) { return c.geometry && c.geometry.type === 'CircleGeometry'; })) return grp;
@@ -95,7 +108,8 @@
       warnOnce('nested', '<b>Dikkat:</b> Dış (outside) toolpath\'te iç içe konturlar var. Dış (outside) işlem delikleri de dışa ofsetler, delikler <b>kerf kadar büyük</b> kesilir. Delikleri ayrı bir "Plasma: Vector (path inside)" toolpath\'ine alın.');
     }
     var mirror = grp.matrixWorld && grp.matrixWorld.determinant && grp.matrixWorld.determinant() < 0 ? -1 : 1;
-    var leadin = Math.abs(parseFloat(ud.camPlasmaLeadinDist)) || 3;
+    var leadin = tp.leadinLen || Math.abs(parseFloat(ud.camPlasmaLeadinDist)) || 3;
+    var bounds = window.plazmaWorkBounds ? plazmaWorkBounds(ud) : null;
     var changed = false;
 
     items.forEach(function(it) {
@@ -106,8 +120,9 @@
         var wantCw = (dir === 'std') !== it.hole; // standart: dış CW, delik CCW
         if (cw !== wantCw) { ring = [ring[0]].concat(ring.slice(1).reverse()); changed = true; }
       }
-      if (start && arc && offsetOp) {
-        var nr = bestStart(ring, it.hole, leadin);
+      // ofsetsiz işlemde de: lead-in artık orada da eklenir (hurda tarafı iç içelikten)
+      if (start && arc) {
+        var nr = bestStart(ring, it.hole, leadin, bounds);
         if (nr !== ring) { ring = nr; lead = null; changed = true; } // lead-in'i yay son işleyicisi hurda tarafında ekler
       }
       it.verts = (lead ? [lead] : []).concat(ring, [ring[0]]);
