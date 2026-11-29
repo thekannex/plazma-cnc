@@ -27,6 +27,46 @@
   function uid() { return Math.random().toString(36).slice(2, 9); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
+  // ---------- makine alanı / sac yönü ----------
+  // Motor parçaları X boyunca soldan sağa dizer; standart sac ona hep yatık (uzun kenar X) verilir.
+  // Makinenin uzun ekseni Y ise (ör. 1750 × 3150) sonuç 90° çevrilip makine yönüne oturtulur: sac makinede
+  // dik durur, artık şerit Y'nin sonunda kalır.
+  function machineSize() {
+    var x = parseFloat(localStorage.getItem('sizexmax')), y = parseFloat(localStorage.getItem('sizeymax'));
+    return x > 0 && y > 0 ? { x: x, y: y } : null;
+  }
+  function sheetFits(w, h, m) { return w <= m.x + 0.01 && h <= m.y + 0.01; }
+  // Sacın makinede kesileceği yön: girildiği gibi sığıyorsa o; sığmıyorsa makinenin uzun eksenine göre
+  function stdTarget() {
+    var w = +st.std.w, h = +st.std.h, m = machineSize();
+    if (!m || w === h || sheetFits(w, h, m)) return { w: w, h: h };
+    if (sheetFits(h, w, m) || ((w > h) !== (m.x > m.y))) return { w: h, h: w };
+    return { w: w, h: h };
+  }
+  // Motora verilecek sac: hedef dikse yatık hali (sonuç orientResult ile çevrilir)
+  function stdEngine() { var t = stdTarget(); return t.h > t.w ? { w: t.h, h: t.w } : t; }
+  function swapSheet() { var w = st.std.w; st.std.w = st.std.h; st.std.h = w; save(); }
+  // Standart sac sonucu yatıksa ve makinede dik kesilecekse 90° çevir (saat yönünün tersi, sol alt köşe 0,0)
+  function orientResult(res) {
+    if (!res || !res.sheets) return false;
+    var t = stdTarget(), changed = false;
+    if (!(t.h > t.w)) return false;
+    res.sheets.forEach(function(s) {
+      if (s.remnant || s.sheetId !== 'std') return;
+      var b = ringsBBox(sheetDef(s)), W = b[2] - b[0], H = b[3] - b[1];
+      if (!(W > H)) return;
+      s.placements.forEach(function(pl) {
+        var dx = pl.dx, dy = pl.dy;
+        pl.deg = ((pl.deg || 0) + 90) % 360; pl.dx = H - dy; pl.dy = dx;
+      });
+      s.rings = [[[0, 0], [H, 0], [H, W], [0, W]]];
+      s.name = fmt(H) + '×' + fmt(W);
+      s.rot90 = true;
+      changed = true;
+    });
+    return changed;
+  }
+
   // ---------- geometri yardımcıları ----------
   function ringsBBox(rings) { return PlazmaNestEngine.bbox(rings); }
   function normalize(rings) {
@@ -174,7 +214,16 @@
 
     h += '<h4>2. Saclar</h4>' +
       '<div class="pn-row"><label><input type="checkbox" data-k="std.use"' + (st.std.use ? ' checked' : '') + '> Standart sac</label>' +
-      'X <input type="number" data-k="std.w" value="' + st.std.w + '" style="width:62px"> × Y <input type="number" data-k="std.h" value="' + st.std.h + '" style="width:62px"> mm</div>' +
+      'X <input type="number" data-k="std.w" value="' + st.std.w + '" style="width:62px"> × Y <input type="number" data-k="std.h" value="' + st.std.h + '" style="width:62px"> mm' +
+      '<button class="pn-btn" data-a="swapSheet" title="Sacı 90° çevir (X ↔ Y)">⟲ 90°</button></div>' +
+      (function() {
+        var m = machineSize();
+        if (!m) return '';
+        var t = stdTarget(), fits = sheetFits(t.w, t.h, m);
+        return '<div' + (fits ? ' class="pn-hint"' : ' style="color:#c62828"') + '>Makinede sac <b>X ' + fmt(t.w) + ' × Y ' + fmt(t.h) + '</b> olarak kesilir' +
+          (t.w !== +st.std.w ? ' (makine yönüne çevrildi)' : '') + '. Ayarlardaki makine alanı X ' + fmt(m.x) + ' × Y ' + fmt(m.y) + ' mm' +
+          (fits ? '.' : ': <b>sac sığmıyor</b>. Makine ölçüsü yanlışsa Ayarlar\'dan düzeltin.') + '</div>';
+      })() +
       '<div class="pn-hint">Artık saclar önce kullanılır. Sacın sol alt köşesi makinede iş sıfırı (0,0) olmalı.</div>';
     st.remnants.forEach(function(r) {
       var b = ringsBBox(r.rings);
@@ -270,7 +319,8 @@
   NS.sequence = function(s) {
     var items = NS.sheetItems(s), byKey = {};
     items.forEach(function(x) { byKey[x.key] = x; });
-    var seq = [], done = {}, cur = [0, 0];
+    var sb0 = ringsBBox(sheetDef(s)), zc = zeroCorner();
+    var seq = [], done = {}, cur = [zc.charAt(1) === 'r' ? sb0[2] : sb0[0], zc.charAt(0) === 'b' ? sb0[3] : sb0[1]]; // iş sıfırı köşesinden başla
     function push(k) {
       if (done[k] || !byKey[k]) return;
       done[k] = true; // döngüye karşı
@@ -411,6 +461,7 @@
         st.remnants.push({ id: uid(), name: 'Artık ' + fmt(b[2] - b[0]) + '×' + fmt(b[3] - b[1]), rings: pr[0].rings, qty: 1, use: true });
         save(); renderLeft(); toast('Artık sac eklendi (içindeki konturlar kusurlu bölge sayılır)'); break;
       case 'delRem': st.remnants = st.remnants.filter(function(r) { return r.id !== el.data('id'); }); save(); renderLeft(); break;
+      case 'swapSheet': swapSheet(); renderLeft(); break;
       case 'run': run(); break;
       case 'stop':
         if (worker) { worker.terminate(); worker = null; if (lastBest) finish(lastBest, true); else $('#pnProg').text('Durduruldu'); }
@@ -430,7 +481,8 @@
     var parts = st.parts.filter(function(p) { return p.qty > 0; });
     if (!parts.length) { toast('Önce parça ekleyin ve adet girin', 'bg-red fg-white'); return; }
     var sheets = st.remnants.filter(function(r) { return r.use !== false; }).map(function(r) { return { id: r.id, name: r.name, remnant: true, rings: r.rings, qty: r.qty || 1 }; });
-    if (st.std.use) sheets.push({ id: 'std', name: fmt(st.std.w) + '×' + fmt(st.std.h), rings: [[[0, 0], [st.std.w, 0], [st.std.w, st.std.h], [0, st.std.h]]], qty: 0 });
+    var E = stdEngine();
+    if (st.std.use) sheets.push({ id: 'std', name: fmt(E.w) + '×' + fmt(E.h), rings: [[[0, 0], [E.w, 0], [E.w, E.h], [0, E.h]]], qty: 0 });
     if (!sheets.length) { toast('En az bir sac seçin', 'bg-red fg-white'); return; }
     var o = st.opts;
     if (o.mode === 'array') { runArray(parts); return; }
@@ -455,8 +507,9 @@
     if (parts.length !== 1) { toast('Dizi yöntemi tek parça tipiyle çalışır (şu an ' + parts.length + ' tip var). Serbest yöntemi kullanın ya da tek parça bırakın.', 'bg-red fg-white'); return; }
     if (!st.std.use) { toast('Dizi yöntemi standart sacla çalışır: Standart sac kutusunu işaretleyin', 'bg-red fg-white'); return; }
     var o = st.opts, p = parts[0];
-    var sheets = [{ id: 'std', name: fmt(st.std.w) + '×' + fmt(st.std.h), rings: [[[0, 0], [st.std.w, 0], [st.std.w, st.std.h], [0, st.std.h]]], qty: 0 }];
-    var input = { part: { id: p.id, rings: p.rings }, qty: p.qty, sheet: { w: +st.std.w, h: +st.std.h, name: sheets[0].name },
+    var E = stdEngine();
+    var sheets = [{ id: 'std', name: fmt(E.w) + '×' + fmt(E.h), rings: [[[0, 0], [E.w, 0], [E.w, E.h], [0, E.h]]], qty: 0 }];
+    var input = { part: { id: p.id, rings: p.rings }, qty: p.qty, sheet: { w: E.w, h: E.h, name: sheets[0].name },
       opts: { gap: +o.gap || 0, margin: +o.margin || 0, rotStep: parseFloat(o.rot) || 0, fillRest: true, cell: QUALITY[o.quality] || 2.5, timeLimit: (+o.time || 0) * 1000, seed: Date.now() & 0xffff } };
     if (worker) worker.terminate();
     lastBest = null;
@@ -485,6 +538,7 @@
       }),
       unplaced: res.unplaced
     };
+    orientResult(st.result);
     st.view = 0;
     renderTabs(); renderBar(); drawView();
   }
@@ -498,14 +552,14 @@
   function saveRemnant(s) {
     if (!s) return;
     if (s.remnant) { toast('Artık sacın kalanını CONTROL\'de "Artık Tanıt" ile torçla yeniden tanıtın (şekli düzensiz olabilir)', 'bg-orange fg-white'); return; }
-    var maxX = 0;
-    s.placements.forEach(function(pl) { var part = partById(pl.partId); if (part) maxX = Math.max(maxX, ringsBBox(placeRings(part, pl))[2]); });
+    var ax = s.rot90 ? 3 : 2, maxA = 0; // dik çevrilmiş sacta parçalar Y boyunca dizilidir
+    s.placements.forEach(function(pl) { var part = partById(pl.partId); if (part) maxA = Math.max(maxA, ringsBBox(placeRings(part, pl))[ax]); });
     var b = ringsBBox(sheetDef(s));
-    var x0 = Math.ceil(maxX + Math.max(st.opts.gap, 5)), w = b[2] - x0, h = b[3] - b[1];
-    if (w < 100) { toast('Kayda değer artık kalmıyor (' + fmt(w) + ' mm)', 'bg-orange fg-white'); return; }
+    var a0 = Math.ceil(maxA + Math.max(st.opts.gap, 5)), w = s.rot90 ? b[2] - b[0] : b[2] - a0, h = s.rot90 ? b[3] - a0 : b[3] - b[1];
+    if (Math.min(w, h) < 100) { toast('Kayda değer artık kalmıyor (' + fmt(Math.min(w, h)) + ' mm)', 'bg-orange fg-white'); return; }
     st.remnants.push({ id: uid(), name: 'Artık ' + fmt(w) + '×' + fmt(h) + ' (' + s.name + ')', rings: [[[0, 0], [w, 0], [w, h], [0, h]]], qty: 1, use: true });
     save(); renderLeft();
-    toast('Artık sac kaydedildi: ' + fmt(w) + ' × ' + fmt(h) + ' mm. Sacın X=' + fmt(x0) + ' mm\'den sonrası. Bir sonraki kesimde bu parçanın sol alt köşesini sıfır alın.');
+    toast('Artık sac kaydedildi: ' + fmt(w) + ' × ' + fmt(h) + ' mm. Sacın ' + (s.rot90 ? 'Y' : 'X') + '=' + fmt(a0) + ' mm\'den sonrası. Bir sonraki kesimde bu parçanın sol alt köşesini sıfır alın.');
   }
 
   // ---------- sacı çalışma alanına al ----------
@@ -522,7 +576,18 @@
   }
   NS.tpTemplate = tpTemplate; // plazma-autotp.js de kullanır
 
+  // Sac koordinatından (sol alt 0,0) makine koordinatına kayma: iş sıfırı köşesi X0 Y0 olur.
+  // Torçla tanıtılmış artıkta kayma yok: şekil zaten ilk köşeye (iş sıfırı) göredir.
+  function zeroShift(s) {
+    var rem = s && s.remnant && st.remnants.filter(function(r) { return r.id === s.sheetId; })[0];
+    if (!s || (rem && rem.digitized)) return { dx: 0, dy: 0, digitized: !!rem };
+    var sb = ringsBBox(sheetDef(s)), c = zeroCorner();
+    return { dx: c.charAt(1) === 'r' ? sb[2] : sb[0], dy: c.charAt(0) === 'b' ? sb[3] : sb[1], digitized: false, corner: c };
+  }
+  function shiftRing(r, sh) { return r.map(function(p) { return [p[0] - sh.dx, p[1] - sh.dy]; }); }
+
   function activate(idx) {
+    if (orientResult(st.result)) save();
     var s = st.result && st.result.sheets[idx];
     if (!s) return;
     if (window.PlazmaDraw && PlazmaDraw.tool) PlazmaDraw.stop();
@@ -534,13 +599,13 @@
     var doc = new THREE.Group();
     doc.name = 'Sac ' + (idx + 1) + ' — ' + s.name;
     doc.userData.plazmaSheet = true;
-    var ex = s.excluded || [], holes = [], outers = [], parts = [];
+    var ex = s.excluded || [], holes = [], outers = [], parts = [], shift = zeroShift(s);
     var seq = NS.sequence(s), itemMap2 = {};
     NS.sheetItems(s).forEach(function(it) { itemMap2[it.key] = it; });
     s.placements.forEach(function(pl) {
       var k = keyOf(pl); if (ex.indexOf(k) >= 0) return;
       var part = partById(pl.partId); if (!part) return;
-      var rings = placeRings(part, pl), oi = outerIndex(rings), n = seq.indexOf(k) + 1;
+      var rings = placeRings(part, pl).map(function(r) { return shiftRing(r, shift); }), oi = outerIndex(rings), n = seq.indexOf(k) + 1;
       rings.forEach(function(r, i) {
         var pts = r.map(function(p) { return { x: p[0], y: p[1] }; });
         pts.push({ x: r[0][0], y: r[0][1] });
@@ -549,7 +614,8 @@
         doc.add(line);
         (i === oi ? outers : holes).push(line);
       });
-      parts.push({ key: k, outer: rings[oi], n: n, lp: itemMap2[k] ? labelPoint(itemMap2[k]) : centroid(rings[oi]) });
+      var lp = itemMap2[k] ? labelPoint(itemMap2[k]) : null;
+      parts.push({ key: k, outer: rings[oi], n: n, lp: lp ? [lp[0] - shift.dx, lp[1] - shift.dy] : centroid(rings[oi]) });
     });
     objectsInScene.push(doc);
 
@@ -565,7 +631,7 @@
     mkTp(holes, 'Plasma: Vector (path inside)', 'Sac ' + (idx + 1) + ' - Delikler');
     mkTp(outers, 'Plasma: Vector (path outside)', 'Sac ' + (idx + 1) + ' - Dış konturlar');
 
-    NS.active = { idx: idx, parts: parts, order: st.order, seq: seq };
+    NS.active = { idx: idx, parts: parts, order: st.order, seq: seq, shift: shift };
     drawSheetOverlay(s);
     fillTree();
     clearSceneFlag = true;
@@ -614,11 +680,12 @@
       g.vertices.push(new THREE.Vector3(r[0][0], r[0][1], z || -0.1));
       sheetGroup.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: color })));
     }
-    sheetDef(s).forEach(function(r) { addRing(r, 0x2979ff); });
-    PlazmaNestEngine.offsetRings(sheetDef(s), -st.opts.margin).forEach(function(r) { addRing(r, 0x9e9e9e); });
+    var sh = (NS.active && NS.active.shift) || { dx: 0, dy: 0 };
+    sheetDef(s).forEach(function(r) { addRing(shiftRing(r, sh), 0x2979ff); });
+    PlazmaNestEngine.offsetRings(sheetDef(s), -st.opts.margin).forEach(function(r) { addRing(shiftRing(r, sh), 0x9e9e9e); });
     (s.excluded || []).forEach(function(k) {
       var pl = s.placements.filter(function(p) { return keyOf(p) === k; })[0], part = pl && partById(pl.partId);
-      if (part) placeRings(part, pl).forEach(function(r) { addRing(r, 0xbdbdbd); });
+      if (part) placeRings(part, pl).forEach(function(r) { addRing(shiftRing(r, sh), 0xbdbdbd); });
     });
     NS.active.parts.forEach(function(p) {
       var c = p.lp || centroid(p.outer), b = ringsBBox([p.outer]);
@@ -724,14 +791,11 @@
       try {
         var sh = NS.active && st.result && st.result.sheets[NS.active.idx];
         var rem = sh && sh.remnant && st.remnants.filter(function(r) { return r.id === sh.sheetId; })[0];
-        var corner = zeroCorner();
+        var corner = (NS.active && NS.active.shift && NS.active.shift.corner) || zeroCorner(); // sac hangi köşeye göre yüklendiyse
         if (sh) { // CONTROL iş öncesi kontrol: kesim sac sınırları içinde mi
           var sb = ringsBBox(sheetDef(sh));
-          // İş sıfırı köşesi sol ön değilse sac G-code'da o köşe X0 Y0 olacak şekilde kaydırılır.
-          // Torçla tanıtılmış artıkta kaydırma yok: şekil zaten ilk köşeye (iş sıfırı) göredir.
-          var dx = 0, dy = 0;
-          if (!(rem && rem.digitized)) { dx = corner.charAt(1) === 'r' ? sb[2] : sb[0]; dy = corner.charAt(0) === 'b' ? sb[3] : sb[1]; }
-          if (dx || dy) g = translateGcode(g, dx, dy);
+          // Sac çalışma alanına alınırken iş sıfırı köşesi X0 Y0 olacak şekilde kaydırıldı (zeroShift): G-code zaten makine koordinatında
+          var dx = NS.active.shift ? NS.active.shift.dx : 0, dy = NS.active.shift ? NS.active.shift.dy : 0;
           g = '; PLAZMA-SAC: X' + fmt(sb[0] - dx) + ' Y' + fmt(sb[1] - dy) + ' X' + fmt(sb[2] - dx) + ' Y' + fmt(sb[3] - dy) + ' (' + sh.name + ')\n' + g;
         }
         if (corner !== 'fl') g = '; PLAZMA-SIFIR-KOSE: ' + corner + ' (' + CORNER_NAMES[corner] + ')\n' + g;
@@ -772,6 +836,7 @@
 
   NS.open = function() {
     if (!ov) build();
+    if (orientResult(st.result)) save();
     renderAll();
     ov.show();
     setTimeout(drawView, 30);

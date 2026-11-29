@@ -82,11 +82,13 @@
   };
 
   // İş alanı sınırı: sıfır köşesine göre sacın bulunduğu çeyrek (sol ön: X ≥ 0, Y ≥ 0; sağ ön: X ≤ 0, Y ≥ 0 ...).
-  // Nesting G-code'u sac koordinatında (sol alt 0,0) üretilip sonra köşeye kaydırılır: orada hep X ≥ 0, Y ≥ 0.
+  // Nesting sacı çalışma alanına alınırken iş sıfırı köşesine kaydırılır (aynı çeyrek); torçla tanıtılmış artık
+  // kendi koordinatındadır (eskisi gibi X ≥ 0, Y ≥ 0 kabul edilir).
   // Lead-in / lead-out bu sınırın dışına çıkmaz: dışarıda delme sacın dışında (havada) olur ve iş sıfırı makine
   // sınırına yakınsa FluidNC yayı reddeder (error 33: Motion command target is invalid).
   window.plazmaWorkBounds = function(ud) {
-    var c = (ud && ud.plazmaNest) ? 'fl' : ($('#plazmaZeroCorner').val() || localStorage.getItem('plazmaZeroCorner') || 'fl');
+    var sh = ud && ud.plazmaNest && window.PlazmaNest && PlazmaNest.active && PlazmaNest.active.shift;
+    var c = sh ? (sh.digitized ? 'fl' : sh.corner) : ($('#plazmaZeroCorner').val() || localStorage.getItem('plazmaZeroCorner') || 'fl');
     var I = Infinity, right = c.charAt(1) === 'r', back = c.charAt(0) === 'b';
     return { x0: right ? -I : 0, x1: right ? 0 : I, y0: back ? -I : 0, y1: back ? 0 : I };
   };

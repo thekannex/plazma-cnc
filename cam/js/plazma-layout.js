@@ -1,5 +1,5 @@
 // Plazma CONTROL — Yerleşim araçları (ek özellik, orijinal CAM kodunu değiştirmez)
-//  - X / Y aynalama
+//  - X / Y aynalama, 90° / açı ile döndürme
 //  - 9 noktadan referans seçip "Sıfıra Taşı"
 //  - "Torca Hizala": referans noktasını torcun şu anki iş koordinatına taşır (CONTROL'den okunur)
 // Seçili çizgi varsa sadece onları içeren dokümanlar, yoksa tüm dokümanlar işlenir.
@@ -25,10 +25,72 @@
     $('#savesettings').on('click', function() {
       setTimeout(function() {
         var c = localStorage.getItem('plazmaZeroCorner') || 'fl';
-        if (c !== last) { localStorage.setItem('plazmaAnchor', cornerAnchor()); last = c; }
+        if (c !== last) { localStorage.setItem('plazmaAnchor', cornerAnchor()); last = c; if (typeof redrawGrid === 'function') redrawGrid(); }
       }, 0);
     });
   });
+
+  // Çalışma alanı ızgarası iş sıfırı köşesine göre: X0 Y0 seçilen köşede, makine alanı o köşeden içeri doğru
+  // (sağ ön: X ≤ 0, Y ≥ 0 ...). Izgara aynalanır; cetvel sayıları sıfırdan uzaklığı gösterir.
+  function zeroCorner() { var c = localStorage.getItem('plazmaZeroCorner'); return CORNER_ANCHOR[c] ? c : 'fl'; }
+  if (typeof window.redrawGrid === 'function') {
+    var origRedrawGrid = window.redrawGrid;
+    window.redrawGrid = function() {
+      var r = origRedrawGrid.apply(this, arguments);
+      try {
+        var c = zeroCorner();
+        var sx = c.charAt(1) === 'r' ? -1 : 1, sy = c.charAt(0) === 'b' ? -1 : 1;
+        gridsystem.scale.set(sx, sy, 1);
+        // Cetvel yazıları aynalanmasın: yazı sprite'larını ters yönde çevir
+        gridsystem.traverse(function(o) {
+          if (o.type === 'Sprite') o.scale.set(Math.abs(o.scale.x) * sx, Math.abs(o.scale.y) * sy, o.scale.z);
+        });
+        gridsystem.updateMatrixWorld(true);
+      } catch (e) { console.error('Plazma ızgara köşesi:', e); }
+      return r;
+    };
+    $(function() { try { redrawGrid(); } catch (e) {} });
+  }
+
+  // Açılan çizim tamamen sıfır köşesinin çeyreğinin dışındaysa (ör. sağ ön sıfırda X > 0 tarafında) kesilemez:
+  // çizimin o köşesi X0 Y0'a taşınır. Sol ön köşede DXF/SVG zaten X ≥ 0, Y ≥ 0'dadır, dokunulmaz.
+  function fitNewDocsToCorner() {
+    var c = zeroCorner();
+    if (c === 'fl' || (window.PlazmaNest && PlazmaNest.active)) return;
+    var right = c.charAt(1) === 'r', back = c.charAt(0) === 'b', moved = [];
+    objectsInScene.forEach(function(doc) {
+      if (doc.userData.plazmaCornerChecked || doc.userData.plazmaSheet) return;
+      doc.userData.plazmaCornerChecked = true;
+      doc.updateMatrixWorld(true);
+      var b = new THREE.Box3().setFromObject(doc);
+      if (b.isEmpty()) return;
+      var outX = right ? b.min.x > 1e-6 : b.max.x < -1e-6, outY = back ? b.min.y > 1e-6 : b.max.y < -1e-6;
+      if (!outX && !outY) return;
+      var dx = outX ? -(right ? b.max.x : b.min.x) : 0, dy = outY ? -(back ? b.max.y : b.min.y) : 0;
+      doc.position.x += dx; doc.position.y += dy;
+      moved.push(doc.name || 'çizim');
+    });
+    if (moved.length) {
+      clearSceneFlag = true;
+      toast(moved.join(', ') + ': iş sıfırı ' + { fr: 'sağ ön', bl: 'sol arka', br: 'sağ arka' }[c] + ' köşede olduğu için çizim o köşeye (X0 Y0) taşındı', 'bg-orange fg-white', 6000);
+      setTimeout(function() { resetView(); }, 100);
+    }
+  }
+  if (typeof window.fillTree === 'function') {
+    var origFillTree = window.fillTree;
+    window.fillTree = function() {
+      try { fitNewDocsToCorner(); } catch (e) { console.error('Plazma köşe yerleşimi:', e); }
+      return origFillTree.apply(this, arguments);
+    };
+  }
+  if (typeof window.drawDXF === 'function') { // DXF açılışı fillTree'yi çağırmıyor
+    var origDrawDXF = window.drawDXF;
+    window.drawDXF = function() {
+      var r = origDrawDXF.apply(this, arguments);
+      try { fitNewDocsToCorner(); } catch (e) { console.error('Plazma köşe yerleşimi:', e); }
+      return r;
+    };
+  }
 
   function toast(msg, cls, ms) {
     Metro.toast.create(msg, null, ms || 3000, cls || 'bg-green fg-white');
@@ -129,6 +191,108 @@
     }, true);
     finish(axis === 'x' ? 'Yatay aynalandı (sol ↔ sağ)' : 'Dikey aynalandı (üst ↔ alt)');
   };
+
+  // Döndürülecek çizgiler: seçili çizgiler + seçili kapalı konturların içinde kalan çizgiler (parçanın
+  // delikleri de onunla döner). Seçim yoksa tüm çizgiler.
+  function inPoly(p, poly) {
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var a = poly[i], b = poly[j];
+      if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+  }
+  function rotateTargets() {
+    var all = [];
+    objectsInScene.forEach(function(doc) { doc.children.forEach(function(l) { if (l.geometry && l.geometry.vertices && l.geometry.vertices.length) all.push(l); }); });
+    var sel = all.filter(function(l) { return l.userData.selected; });
+    if (!sel.length) return { lines: all, part: false };
+    var closed = sel.filter(function(l) { var v = l.geometry.vertices; return v.length > 3 && v[0].distanceTo(v[v.length - 1]) < 0.1; });
+    var lines = sel.slice();
+    all.forEach(function(l) {
+      if (lines.indexOf(l) >= 0) return;
+      var v = l.geometry.vertices;
+      if (closed.some(function(c) { return inPoly(v[0], c.geometry.vertices) && inPoly(v[Math.floor(v.length / 2)], c.geometry.vertices); })) lines.push(l);
+    });
+    return { lines: lines, part: true };
+  }
+  function linesBox(lines) {
+    var b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    lines.forEach(function(l) { l.geometry.vertices.forEach(function(v) {
+      if (v.x < b.x0) b.x0 = v.x; if (v.x > b.x1) b.x1 = v.x; if (v.y < b.y0) b.y0 = v.y; if (v.y > b.y1) b.y1 = v.y;
+    }); });
+    return b;
+  }
+  function eachVertex(lines, fn) {
+    lines.forEach(function(l) {
+      l.geometry.vertices.forEach(fn);
+      l.geometry.verticesNeedUpdate = true;
+      l.geometry.computeBoundingBox();
+      l.geometry.computeBoundingSphere();
+    });
+  }
+
+  // Döndürme (derece, + = saat yönünün tersi). Seçili parça varsa sadece o (delikleriyle) kendi merkezi
+  // etrafında döner; seçim yoksa tüm çizim döner ve sol alt köşesi yerinde kalır (iş sıfırdan kaymaz).
+  window.plazmaRotate = function(deg) {
+    deg = parseFloat(deg);
+    if (!deg) return;
+    if (window.PlazmaNest && PlazmaNest.active) {
+      toast('Sac kesim modunda döndürülmez. "Çizimlere dön" deyip çizimi döndürün.', 'bg-orange fg-white', 5000);
+      return;
+    }
+    if (!prepare()) return; // konumlar geometriye işlenir, geri alma kaydı
+    var t = rotateTargets(), box = linesBox(t.lines);
+    var cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+    var a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    if (Math.abs(c) < 1e-12) c = 0; if (Math.abs(s) < 1e-12) s = 0; // 90° adımlarda tam sayı kalsın
+    eachVertex(t.lines, function(v) {
+      var x = v.x - cx, y = v.y - cy;
+      v.x = cx + x * c - y * s;
+      v.y = cy + x * s + y * c;
+    });
+    if (!t.part) {
+      var nb = linesBox(t.lines), dx = box.x0 - nb.x0, dy = box.y0 - nb.y0;
+      eachVertex(t.lines, function(v) { v.x += dx; v.y += dy; });
+    }
+    finish((t.part ? 'Seçili parça' : 'Tüm çizim') + ' döndürüldü: ' + Math.abs(deg) + '° ' + (deg > 0 ? 'saat yönünün tersine' : 'saat yönünde'));
+  };
+
+  window.plazmaRotateDialog = function() {
+    var last = localStorage.getItem('plazmaRotDeg') || '45';
+    Metro.dialog.create({
+      title: '<i class="fas fa-sync-alt"></i> Açı ile Döndür',
+      width: 360,
+      content: '<div class="text-small mb-2">Seçili parça (delikleriyle) kendi merkezi etrafında döner. Seçim yoksa tüm çizim döner, sol alt köşesi yerinde kalır.</div>' +
+        '<div class="row"><div class="cell-6">Açı (°)</div><div class="cell-6"><input type="number" step="any" id="plazmaRotDeg" value="' + last + '"></div></div>',
+      actions: [
+        { caption: '↺ Saat yönü tersi', cls: 'js-dialog-close success', onclick: function() { go(1); } },
+        { caption: '↻ Saat yönü', cls: 'js-dialog-close success', onclick: function() { go(-1); } },
+        { caption: 'Vazgeç', cls: 'js-dialog-close' }
+      ]
+    });
+    setTimeout(function() { $('#plazmaRotDeg').focus().select(); }, 200);
+    function go(dir) {
+      var v = parseFloat($('#plazmaRotDeg').val());
+      if (!isFinite(v) || !v) return;
+      localStorage.setItem('plazmaRotDeg', v);
+      plazmaRotate(dir * v);
+    }
+  };
+
+  // Şeritte "Plazma Yerleşim" grubuna döndürme düğmeleri (index.html değişmez)
+  $(function() {
+    var grp = $('button[onclick="plazmaMirror(\'x\');"]').closest('.ribbon-group');
+    if (!grp.length || $('#plazmaRotGroup').length) return;
+    function btn(fn, icon, cap, title) {
+      return '<button class="ribbon-icon-button" onclick="' + fn + '" title="' + title + '"><span class="icon"><span class="fas ' + icon + '"></span></span><span class="caption">' + cap + '</span></button>';
+    }
+    grp.after('<div class="ribbon-group" id="plazmaRotGroup">' +
+      btn('plazmaRotate(90);', 'fa-undo', 'Döndür 90° ↺', 'Seçili parçayı (yoksa tüm çizimi) 90° saat yönünün tersine döndür') + '<br>' +
+      btn('plazmaRotate(-90);', 'fa-redo', 'Döndür 90° ↻', 'Seçili parçayı (yoksa tüm çizimi) 90° saat yönünde döndür') + '<br>' +
+      btn('plazmaRotateDialog();', 'fa-sync-alt', 'Açı ile Döndür', 'İstediğiniz açıyla döndür') +
+      '</div>');
+  });
 
   // Seçilen referans noktasını (tx, ty) koordinatına taşır
   function moveAnchorTo(tx, ty, anchor) {
