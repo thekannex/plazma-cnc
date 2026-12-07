@@ -41,6 +41,8 @@ localParams = [
   ['plazmaCutDir', false], // Plazma: kesim yönü (dış saat yönü / delik tersi)
   ['plazmaStartOpt', false], // Plazma: başlangıç noktasını köşeye / düz kenara al
   ['plazmaHolesFirst', false], // Plazma: toolpath içinde önce delikler
+  ['plazmaRampLeadin', false], // Plazma: delme sonrası lead-in boyunca alçalarak iniş
+  ['plazmaArcFit', false], // Plazma: daire / yay çizgilerini G2/G3 yay komutuna çevir
   ['plazmaRapidRate', false], // Plazma: boşta gezme (G0) hızı — simülasyon ve süre tahmini
   ['plazmaZeroCorner', false], // Plazma: iş sıfırı köşesi (fl / fr / bl / br)
   ['machinetype', true],
@@ -729,6 +731,26 @@ $(document).ready(function() {
                                <select id="plazmaHolesFirst" class="form-control form-control-sm">
                                  <option value="on">Açık (önerilen)</option>
                                  <option value="off">Kapalı (orijinal sıra)</option>
+                               </select>
+                             </div>
+                         </div>
+
+                         <div class="row mb-2">
+                             <label class="cell-sm-6">Plasma: Delme Sonrası İniş<br><span class="text-small">Delme deliğin çevresinde cüruf tepesi bırakır. Torç tepenin üstünde inerse meme değer ve bozulur. Rampalı: lead-in delme yüksekliğinden başlar, kesim yüksekliğine alçalarak gider</span></label>
+                             <div class="cell-sm-6">
+                               <select id="plazmaRampLeadin" class="form-control form-control-sm">
+                                 <option value="on">Lead-in boyunca alçalarak (önerilen)</option>
+                                 <option value="off">Delme noktasında dik iniş (orijinal)</option>
+                               </select>
+                             </div>
+                         </div>
+
+                         <div class="row mb-2">
+                             <label class="cell-sm-6">Plasma: Yay Komutları<br><span class="text-small">Daire ve yaylar çok sayıda kısa çizgi yerine G2/G3 yay komutuyla yazılır. Küçük deliklerde makine durup kalkmadan akıcı gider</span></label>
+                             <div class="cell-sm-6">
+                               <select id="plazmaArcFit" class="form-control form-control-sm">
+                                 <option value="on">G2/G3 yay (önerilen)</option>
+                                 <option value="off">Kısa çizgiler (orijinal)</option>
                                </select>
                              </div>
                          </div>

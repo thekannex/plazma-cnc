@@ -117,6 +117,9 @@
       for (var i = g.start; i < g.segs[0].idx; i++) {
         var l = lines[i];
         if (/PLAZMA-SIFIR/i.test(l)) continue;
+        // rampalı girişte dik iniş not olarak saklanır; kontur ortasında lead-in olmadığından iniş burada yapılır
+        var rp = /;\s*Plazma rampali giris, dik inis yerine:\s*(.+)$/i.exec(l);
+        if (rp) { body.push(rp[1].trim()); continue; }
         if (hasXY(l) && !/G\s*0*38|G\s*10|G\s*92|G\s*53/i.test(l.replace(/[;(].*$/, ''))) continue;
         body.push(l);
       }
