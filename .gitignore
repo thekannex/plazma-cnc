@@ -55,3 +55,8 @@ dist-plazma/
 
 # CAM kutuphanesi (SVG iceri aktarma icin gerekli)
 !cam/lib/lw.svg-parser/dist/
+
+# web surumu
+dist-web
+dist-web.tar
+plazma-web.zip

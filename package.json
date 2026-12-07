@@ -122,12 +122,7 @@
         "role": "Viewer"
       }
     ],
-    "files": [
-      "**/*",
-      "ssl/**/*",
-      "firmware/**/*",
-      ""
-    ],
+    "files": ["**/*", "ssl/**/*", "firmware/**/*", "!web/**", "!dist-web/**"],
     "extraFiles": [
       "ssl"
     ],
