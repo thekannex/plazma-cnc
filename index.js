@@ -779,6 +779,9 @@ app.on('certificate-error', function(event, webContents, url, error,
   callback(true);
 });
 
+// Plazma: ağdaki FluidNC makinelerini otomatik bulma (plazma-netscan.js)
+var plazmaNetScan = require('./plazma-netscan.js').attach(io, function() { return status; }, plazmaLog);
+
 io.on("connection", function(socket) {
 
   debug_log("New IO Connection ");
