@@ -1,0 +1,122 @@
+# Plasma Kontrol - macOS (Apple işlemci) paketi
+#
+# Ne zaman çalışır:
+#   - GitHub'da Actions sekmesinden elle ("Run workflow")
+#   - "v" ile başlayan bir sürüm etiketi gönderildiğinde (ör. v1.5.0)
+#
+# Ne üretir:
+#   - PlasmaKontrol-mac-arm64-<sürüm>.dmg  (çalışmanın "Artifacts" bölümünden indirilir)
+#
+# Not: Apple geliştirici hesabı olmadığı için paket yalnızca geçici (ad-hoc) imzalıdır.
+# İlk açılışta macOS uyarı verir; Sistem Ayarları > Gizlilik ve Güvenlik > "Yine de Aç" gerekir.
+
+name: Plazma macOS paketi
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  mac-arm64:
+    name: macOS arm64 dmg
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # Apple sertifikası yok: electron-builder imza aramasın
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      UYGULAMA: dist-plazma/mac-arm64/PlasmaKontrol.app
+
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: İşlemci türünü doğrula (arm64 olmalı)
+        run: |
+          uname -m
+          test "$(uname -m)" = "arm64"
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # node-gyp için (yerel modül derlemesi gerekirse) distutils içeren Python
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bağımlılıkları kur
+        run: npm install
+
+      - name: Uygulamayı paketle (.app)
+        run: npx electron-builder --mac --arm64 --dir -c.directories.output=dist-plazma --publish never
+
+      # Apple işlemcide imzasız uygulama hiç açılmaz; en azından geçici imza şart
+      - name: Geçici (ad-hoc) imza at ve doğrula
+        run: |
+          codesign --force --deep --sign - "$UYGULAMA"
+          codesign --verify --deep --strict --verbose=2 "$UYGULAMA"
+
+      - name: Duman testi (uygulama açılıyor mu, 3100 ve 3110 yanıt veriyor mu)
+        run: |
+          "$UYGULAMA/Contents/MacOS/PlasmaKontrol" > plazma-acilis.log 2>&1 &
+          PID=$!
+          TAMAM=0
+          for i in $(seq 1 45); do
+            if curl -fsS -o /dev/null http://127.0.0.1:3100/ && curl -fsS -o /dev/null http://127.0.0.1:3110/; then
+              TAMAM=1
+              break
+            fi
+            if ! kill -0 "$PID" 2>/dev/null; then
+              echo "Uygulama kendiliğinden kapandı"
+              break
+            fi
+            sleep 2
+          done
+          kill "$PID" 2>/dev/null || true
+          echo "----- açılış günlüğü -----"
+          tail -n 80 plazma-acilis.log || true
+          if [ "$TAMAM" != "1" ]; then
+            echo "Duman testi başarısız: 3100 / 3110 yanıt vermedi"
+            exit 1
+          fi
+          echo "Duman testi başarılı"
+
+      # hdiutil ara sıra "Resource busy" hatası verir; birkaç kez dene
+      - name: dmg oluştur
+        run: |
+          for deneme in 1 2 3; do
+            if npx electron-builder --mac dmg --arm64 --prepackaged "$UYGULAMA" -c.directories.output=dist-plazma --publish never; then
+              exit 0
+            fi
+            echo "dmg denemesi $deneme başarısız, tekrar deneniyor"
+            sleep 10
+          done
+          exit 1
+
+      - name: Dosya adını sürüme göre ayarla
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            SURUM="$GITHUB_REF_NAME"
+          else
+            SURUM="$(git rev-parse --short HEAD)"
+          fi
+          DMG="$(ls dist-plazma/*.dmg | head -n 1)"
+          HEDEF="dist-plazma/PlasmaKontrol-mac-arm64-$SURUM.dmg"
+          mv "$DMG" "$HEDEF"
+          ls -lh "$HEDEF"
+          echo "DMG_YOLU=$HEDEF" >> "$GITHUB_ENV"
+
+      - name: Paketi yükle (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlasmaKontrol-mac-arm64
+          path: ${{ env.DMG_YOLU }}
+          if-no-files-found: error
+          retention-days: 30
