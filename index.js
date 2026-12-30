@@ -230,6 +230,7 @@ function plazmaQuitApp(reason) {
   plazmaQuitApp.started = true;
   plazmaLog('Kapaniyor: ' + (reason || 'bilinmiyor'));
   forceQuit = true;
+  try { plazmaTorch.leaving(); } catch (e) {}
   var pids = [];
   try { if (appIcon) appIcon.destroy(); } catch (e) {}
   try {
@@ -433,6 +434,24 @@ var listPortsLoop;
 var GRBL_RX_BUFFER_SIZE = 127; // 128 characters
 var GRBLHAL_RX_BUFFER_SIZE = 1023; // 128 characters
 var sentBuffer = [];
+
+// Plazma: torc bekcisi (hata / duraklatma / baglanti kopmasinda torcu kapatir)
+var plazmaTorch = require('./plazma-torch.js')({
+  sentBuffer: sentBuffer,
+  write: function(text) { if (port && port.isOpen) port.write(text === '\x9E' ? Buffer.from([0x9E]) : text); },
+  dropQueue: function() {
+    gcodeQueue.length = 0;
+    queuePointer = 0;
+    clearInterval(queueCounter);
+    status.comms.queue = 0;
+  },
+  notify: function(level, text) {
+    debug_log('TORC: ' + text);
+    io.sockets.emit('plazmaTorch', { level: level, text: text });
+  }
+});
+function plazmaTorchIp() { return status.comms.interfaces.type == "telnet" ? status.comms.interfaces.activePort : false; }
+setInterval(function() { if (status.comms.connectionStatus > 0) plazmaTorch.tick(plazmaTorchIp()); }, 500);
 
 var xPos = 0.00;
 var yPos = 0.00;
@@ -1292,6 +1311,7 @@ io.on("connection", function(socket) {
           'type': 'info'
         }
         io.sockets.emit('data', output);
+        plazmaTorch.closed(data.type == "telnet" ? data.ip : false);
         status.comms.connectionStatus = 0;
         stopPort() // also clear queues etc
       }); // end port.onclose
@@ -1299,10 +1319,12 @@ io.on("connection", function(socket) {
 
       function portOpened(port, data) {
         // setup listeners first
+        plazmaTorch.opened();
 
         parser.on("data", function(data) {
           //console.log(data)
           var command = sentBuffer[0];
+          plazmaTorch.line(data);
 
           if (command == "$CD" && data != "ok") {
             fluidncConfig = fluidncConfig += data + "\n"
@@ -1570,6 +1592,7 @@ io.on("connection", function(socket) {
 
             // debug_log(data)
           } else if (data.indexOf("ok") === 0) { // Got an OK so we are clear to send
+            if (plazmaTorch.ok(command)) return; // Plazma: torc kapatiliyor, isin kalani gonderilmez
             io.sockets.emit('ok', command); // added per #325
             // debug_log("OK FOUND")
             if (status.machine.firmware.type === "grbl") {
@@ -1610,6 +1633,7 @@ io.on("connection", function(socket) {
           } else if (data.indexOf('wait') === 0) { // Got wait from Repetier -> ignore
             // do nothing
           } else if (data.indexOf('error') === 0) { // Error received -> stay blocked stops queue
+            if (plazmaTorch.ownError(command)) return;
             switch (status.machine.firmware.type) {
               case 'grbl':
                 // sentBuffer.shift();
@@ -1632,6 +1656,7 @@ io.on("connection", function(socket) {
             debug_log("error;")
             sentBuffer.shift();
             status.comms.connectionStatus = 5;
+            plazmaTorch.afterError();
           } else if (data === ' ') {
             // nothing
           } else {
@@ -2337,6 +2362,7 @@ io.on("connection", function(socket) {
   socket.on('closePort', function(data) { // Close machine port and dump queue
     if (status.comms.connectionStatus > 0) {
       debug_log('WARN: Closing Port ' + port.path);
+      plazmaTorch.leaving();
       stopPort();
     } else {
       debug_log('ERROR: Machine connection not open!');
@@ -2392,6 +2418,7 @@ function machineSend(gcode, realtime) {
     if (realtime) {
       // realtime commands doesnt count toward the queue, does not generate OK
       port.write(gcode);
+      plazmaTorch.realtime(gcode);
     } else {
       if (gcode.match(/T([\d.]+)/i)) {
         var tool = parseFloat(RegExp.$1);
@@ -2407,6 +2434,7 @@ function machineSend(gcode, realtime) {
       io.sockets.emit("queueCount", data);
       // debug_log(gcode)
       port.write(gcode);
+      plazmaTorch.sent(gcode);
       debug_log("SENT: " + gcode)
     }
   } else {
@@ -2424,6 +2452,7 @@ function runJob(object) {
 
   jobStartTime = false;
   var data = object.data
+  plazmaTorch.job(data);
 
   if (object.isJob) {
     if (data.length < 20000) {
@@ -3443,6 +3472,7 @@ function pause() {
       case 'grbl':
         addQRealtime('!'); // Send hold command
         debug_log('Sent: !');
+        if (status.machine.firmware.version !== '1.1d') plazmaTorch.paused(); // Plazma: kart Hold bildirince torc kapatilir
         if (status.machine.firmware.version === '1.1d') {
           addQRealtime(String.fromCharCode(0x9E)); // Stop Spindle/Laser
           debug_log('Sent: Code(0x9E)');
@@ -3461,6 +3491,7 @@ function unpause() {
     debug_log('UNPAUSE');
     switch (status.machine.firmware.type) {
       case 'grbl':
+        plazmaTorch.resumed();
         addQRealtime('~'); // Send resume command
         debug_log('Sent: ~');
         break;

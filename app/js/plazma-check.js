@@ -241,7 +241,7 @@
       .concat(res.info.map(function(t) { return '<li><i class="fas fa-info-circle" style="color:#1565c0"></i>' + t + '</li>'; }));
     if (!res.err.length && !res.warn.length) items.unshift('<li><i class="fas fa-check-circle" style="color:#2e7d32"></i>Sorun bulunmadı.</li>');
     var ov = $('<div id="pcOv"><div id="pcBox"><div class="pc-h"><i class="fas fa-clipboard-check" style="color:#ff6a00"></i> İş Öncesi Kontrol</div>' +
-      '<div class="pc-b"><ul>' + items.join('') + '</ul><div class="pc-sum">' + plazmaJobSummary(res.summary) + '</div></div>' +
+      '<div class="pc-b"><ul>' + items.join('') + '</ul><div class="pc-sum">' + (res.summary ? plazmaJobSummary(res.summary) : '') + '</div></div>' +
       '<div class="pc-f">' +
       (res.err.length ? '<label style="flex:1"><input type="checkbox" id="pcRisk"> Hataları gördüm, yine de çalıştır</label>' : '<label style="flex:1;color:#666"><input type="checkbox" id="pcQuiet"' + (ls('plazmaCheckQuiet', '0') === '1' ? ' checked' : '') + '> Uyarı yoksa bu pencereyi gösterme</label>') +
       '<button data-a="no">İptal</button><button class="pri" data-a="go"' + (res.err.length ? ' disabled' : '') + '>' + (res.err.length || res.warn.length ? 'Yine de çalıştır' : 'Çalıştır') + '</button></div></div></div>');
@@ -264,7 +264,10 @@
       var src = given ? srcArg : ((typeof gcode === 'string' && gcode) ? gcode : (typeof editor !== 'undefined' ? editor.getValue() : ''));
       var go = function() { return origRun.apply(self, given ? [srcArg] : []); };
       var res;
-      try { res = plazmaPreflight(src); } catch (e) { console.error('Plazma iş öncesi kontrol hatası', e); return go(); }
+      try { res = plazmaPreflight(src); } catch (e) { // kontrol yapılamadıysa iş onaysız başlamaz
+        console.error('Plazma iş öncesi kontrol hatası', e);
+        return showDialog({ err: ['İş öncesi kontrol yapılamadı, bu dosya <b>denetlenmedi</b>: ' + esc(String(e && e.message || e))], warn: [], info: [], summary: null }, go);
+      }
       var quiet = ls('plazmaCheckQuiet', '0') === '1';
       if (!res.err.length && !res.warn.length && (quiet || !res.a.materials.length)) {
         Metro.toast.create('<b>İş öncesi kontrol: sorun yok.</b><br>' + plazmaJobSummary(res.summary) + (res.a.materials.length ? '<br>' + res.a.materials.map(esc).join('<br>') : ''), null, 7000, 'bg-green fg-white');

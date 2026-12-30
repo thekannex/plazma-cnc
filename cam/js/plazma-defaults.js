@@ -5,9 +5,9 @@
   window.PLAZMA_DEFAULT_TOOLOFF = "M3 S0";
   window.PLAZMA_DEFAULT_IHS =
     "G91; Relative\n" +
-    "G38.2 Z-50 F300; Touch off Probe\n" +
+    "G38.2 Z-50 F60; Touch off Probe\n" +
     "G90; Absolute\n" +
-    "G10 L20 P1 Z-3; Set Z Zero - switch offset\n";
+    "G10 L20 P1 Z-2; Set Z Zero - switch offset\n";
 
   // V2: kesim kalitesi varsayılanları (bir kez): yay lead-in, 1 mm bindirme, kesim yönü, başlangıç noktası, önce delikler
   try {

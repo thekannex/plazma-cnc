@@ -59,6 +59,8 @@ Windows paketi (`dist-plazma/win-unpacked/PlasmaKontrol.exe`):
 npx electron-builder --win --x64 --dir -c.directories.output=dist-plazma -c.win.signAndEditExecutable=false --publish never
 ```
 
+macOS paketi (Apple işlemci, `.dmg`): GitHub Actions üretir ([.github/workflows/plazma-mac.yml](.github/workflows/plazma-mac.yml)). Actions sekmesinde **Plazma macOS paketi → Run workflow** ile ya da `v` ile başlayan bir sürüm etiketi gönderildiğinde çalışır; paket, çalışmanın **Artifacts** bölümünden indirilir. Paket Apple onaylı değildir (yalnızca geçici imzalı); ilk açılışta **Sistem Ayarları → Gizlilik ve Güvenlik → Yine de Aç** gerekir.
+
 Portlar: kontrol arayüzü `3100`, CAM `3110` (resmi OpenBuilds CONTROL ile aynı anda çalışabilir).
 
 ## Lisans ve atıf

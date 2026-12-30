@@ -17,13 +17,13 @@
       icon: 'fas fa-arrow-down',
       class: 'warning',
       tooltip: 'Yüzeye iner (G38.2), değdiğinde durur ve 10 mm kalkar. Z sıfırını DEĞİŞTİRMEZ.',
-      gcode: 'G91\nG38.2 Z-50 F300; Yuzeye in\nG0 Z10; Kalk\nG90'
+      gcode: 'G91\nG38.2 Z-50 F60; Yuzeye in\nG0 Z10; Kalk\nG90'
     }, {
       title: 'Z Sıfırla (IHS)',
       icon: 'fas fa-ruler-vertical',
       class: 'info',
-      tooltip: 'Yüzeye iner, Z sıfırını metal yüzeyine ayarlar (anahtar boşluğu 3 mm), 10 mm kalkar. Boşluk farklıysa makroyu düzenleyin.',
-      gcode: 'G91\nG38.2 Z-50 F300; Yuzeye in\nG90\nG10 L20 P1 Z-3; Z sifir (anahtar boslugu)\nG0 Z10'
+      tooltip: 'Yüzeye iner, Z sıfırını metal yüzeyine ayarlar (anahtar boşluğu 2 mm), 10 mm kalkar. Boşluk farklıysa makroyu düzenleyin.',
+      gcode: 'G91\nG38.2 Z-50 F60; Yuzeye in\nG90\nG10 L20 P1 Z-2; Z sifir (anahtar boslugu)\nG0 Z10'
     }, {
       title: 'Torcu Kaldır',
       icon: 'fas fa-arrow-up',

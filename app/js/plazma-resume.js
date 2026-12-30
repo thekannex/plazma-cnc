@@ -97,11 +97,11 @@
   function buildResume(a, g, s, safeZ) {
     var lines = a.lines, info = a.info;
     var head = ['; PLAZMA: KALDIGI YERDEN DEVAM'];
-    lines.forEach(function(l) { if (/PLAZMA:\s*HIZALAMA YOK|PLAZMA-SAC:/i.test(l)) head.push(l.trim()); });
+    lines.forEach(function(l) { if (/PLAZMA:\s*HIZALAMA YOK|PLAZMA-SAC:|PLAZMA-SIFIR-KOSE:/i.test(l)) head.push(l.trim()); });
     var p = s > 0.01 ? pointAt(g, s) : null;
     var startIdx = p ? g.segs[p.k].idx : g.start;
     var st = startIdx > 0 ? info[startIdx - 1] : { inch: false, rel: false, wcs: null, f: null };
-    head.push('M5', st.inch ? 'G20' : 'G21', 'G90');
+    head.push('M3 S0', 'M5', st.inch ? 'G20' : 'G21', 'G90');
     if (st.wcs) head.push(st.wcs);
     head.push('G0 Z' + safeZ);
     var body = [];

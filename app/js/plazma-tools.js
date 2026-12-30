@@ -47,7 +47,7 @@
 
   // G-code'dan torç, probe, bekleme ve Z hareketlerini çıkarır
   window.plazmaMakeDryRun = function (src, safeZ) {
-    var out = ["; Plazma CONTROL - KURU CALISTIRMA (torc kapali)", "M5", "G21", "G90", "G0 Z" + safeZ];
+    var out = ["; Plazma CONTROL - KURU CALISTIRMA (torc kapali)", "M3 S0", "M5", "G21", "G90", "G0 Z" + safeZ];
     src.split(/\r?\n/).forEach(function (line) {
       var code = line.replace(/\(.*?\)/g, '').split(';')[0].replace(/\s+/g, '').toUpperCase();
       if (!code) return;
@@ -67,7 +67,7 @@
       if (!words.length || (words.length === 1 && /^G0*[0-3]$/.test(words[0]))) return;
       out.push(words.join(' '));
     });
-    out.push("G0 Z" + safeZ, "M5");
+    out.push("G0 Z" + safeZ, "M3 S0", "M5");
     return out.join("\n");
   };
 

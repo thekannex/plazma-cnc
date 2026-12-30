@@ -122,7 +122,7 @@
         "role": "Viewer"
       }
     ],
-    "files": ["**/*", "ssl/**/*", "firmware/**/*", "!web/**", "!dist-web/**"],
+    "files": ["**/*", "ssl/**/*", "firmware/**/*", "!web/**", "!dist-web/**", "!plazma-web/**", "!tests/**", "!*.zip"],
     "extraFiles": [
       "ssl"
     ],
